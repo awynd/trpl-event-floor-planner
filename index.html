@@ -1599,7 +1599,7 @@ function renderGuests(){
   $('#guestResults').innerHTML = `<p class="hint" style="margin:6px 0 4px">${list.length} ${list.length === 1 ? 'guest' : 'guests'} seated · ${open} open ${open === 1 ? 'seat' : 'seats'}. Select a table to assign seats.</p>`
     + (tally ? `<p class="hint" style="margin:0 0 4px">${tally}</p>` : '')
     + (q ? (hits.length ? `<ul class="issues">${hits.slice(0, 12).map(g => `<li><button data-goto="${g.id}"><span><b>${esc(g.name)}</b> · ${esc(g.where)}${g.tags.length ? ' ' + g.tags.map(tagChip).join(' ') : ''}</span></button></li>`).join('')}</ul>${hits.length > 12 ? `<p class="hint">and ${hits.length - 12} more</p>` : ''}` : `<p class="hint">No seated guest or tag matches “${esc(q)}”.</p>`) : '')
-    + (list.length && downloads ? `<div class="btnrow" style="margin-top:6px"><button class="btn sm primary" id="guestPrint" title="Pages laid out for 8.5×11 paper: the room and key, every table with names and tag badges at reading size, and the allergy list">Print seating chart (letter)</button><button class="btn sm" id="guestChart" title="The plan with every guest’s name, and their tags as coded badges on their chair, with a key">Seating chart poster (PNG)</button><button class="btn sm" id="guestCsv">Download seating list (CSV)</button></div>` : '');
+    + (list.length && downloads ? `<div class="btnrow" style="margin-top:6px"><button class="btn sm primary" id="guestPrint" title="Pages laid out for 8.5×11 paper: the room and key, every table with names and tag badges at reading size, and the allergy list">Print seating chart (letter)</button><button class="btn sm" id="guestChart" title="The plan with every guest’s name, and their tags as coded badges on their chair, with a key">Seating chart poster (PNG)</button><button class="btn sm" id="guestFinder" title="A page for guests to open from a QR code: they type their last name and see their seats on the room plan. It holds names, tables and seat numbers only, no tags or allergies.">Guest seat finder page</button><button class="btn sm" id="guestCsv">Download seating list (CSV)</button></div>` : '');
 }
 // table, seat, guest and one column per tag: handy for the kitchen and the bar
 async function downloadSeatingCsv(){
@@ -1610,7 +1610,7 @@ async function downloadSeatingCsv(){
   try { await downloads.save({filename: (($('#layoutName').value.trim() || 'seating').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'seating') + '-seating.csv', data: rows.join('\r\n')}); }
   catch (e){ if (e && e.code !== 'declined') toast('That file couldn’t be saved.'); }
 }
-$('#guestResults').addEventListener('click', e => { if (e.target.closest('#guestCsv')) downloadSeatingCsv(); if (e.target.closest('#guestChart')) exportSeatingChart(); if (e.target.closest('#guestPrint')) downloadPrintChart(); });
+$('#guestResults').addEventListener('click', e => { if (e.target.closest('#guestCsv')) downloadSeatingCsv(); if (e.target.closest('#guestChart')) exportSeatingChart(); if (e.target.closest('#guestPrint')) downloadPrintChart(); if (e.target.closest('#guestFinder')) downloadGuestFinder(); });
 $('#guestFind').addEventListener('input', renderGuests);
 $('#guestPanel').addEventListener('click', e => { const b = e.target.closest('[data-goto]'); if (!b) return; selId = b.dataset.goto; const it = sel();
   if (it){ seatOpen = true; if (mode3d && X){ X.controls.target.set(it.x, 0, it.y); } else { view.cx = it.x; view.cy = it.y; view.s = Math.max(view.s, 14); userView = true; applyView(); } }
@@ -2021,6 +2021,116 @@ ${fx.length ? `<ul class="p-facts">${fx.map(t => `<li>${esc(t)}</li>`).join('')}
 ${allergyHtml ? `<div class="p-page"><h2>⚠ Allergies</h2>${allergyHtml}</div>` : ''}
 </body></html>`;
 }
+/* ---- Guest seat finder: a public page (for a QR code) where a party types their last name and sees their seats on the plan.
+   It carries names, table names and seat numbers only: no tags, allergies or notes. ---- */
+function finderScript(D, FULL){   // runs inside the finder page; serialised with toString, so it uses nothing from the planner
+  var $ = function(id){ return document.getElementById(id); };
+  var svg = $('plan'), hl = $('hl'), out = $('out'), q = $('q'), whole = $('whole'), NS = 'http://www.w3.org/2000/svg';
+  var norm = function(s){ return String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); };
+  var esc = function(s){ return String(s).replace(/[&<>"]/g, function(c){ return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); };
+  var cur = FULL.slice(), anim = 0;
+  function zoomTo(t){ var a = cur.slice(), t0 = performance.now(), still = matchMedia('(prefers-reduced-motion: reduce)').matches; cancelAnimationFrame(anim);
+    (function step(now){ var k = still ? 1 : Math.min(1, (now - t0)/650), e = k < .5 ? 2*k*k : 1 - Math.pow(-2*k + 2, 2)/2;
+      cur = a.map(function(v, i){ return v + (t[i] - v)*e; }); svg.setAttribute('viewBox', cur.join(' ')); if (k < 1) anim = requestAnimationFrame(step); })(t0); }
+  function find(query){ var qn = norm(query); if (qn.length < 2) return [];
+    if (qn.indexOf(' ') >= 0) return D.s.filter(function(r){ return (' ' + norm(r[0]) + ' ').indexOf(' ' + qn) >= 0; });
+    return D.s.filter(function(r){ var w = norm(r[0]).split(' '), last = w.length > 1 ? w.slice(1) : w;
+      return last.some(function(x){ return x === qn || (qn.length >= 3 && x.indexOf(qn) === 0); }); }); }
+  function el(tag, attrs, text){ var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; }
+  function show(query){
+    var hits = find(query); hl.textContent = '';
+    [].forEach.call(svg.querySelectorAll('.on'), function(e){ e.classList.remove('on'); });
+    svg.classList.toggle('dim', hits.length > 0);
+    if (!hits.length){ whole.hidden = true; zoomTo(FULL);
+      out.innerHTML = query.trim() ? '<p class="none">No seats found for “' + esc(query.trim()) + '”. Check the spelling, or try a first and last name together. Staff at the welcome table can help too.</p>' : ''; return; }
+    var by = {}, order = []; hits.forEach(function(h){ if (!by[h[1]]){ by[h[1]] = []; order.push(h[1]); } by[h[1]].push(h); });
+    order.sort(function(a, b){ return a - b; });
+    out.innerHTML = '<p class="count" role="status">' + hits.length + (hits.length === 1 ? ' seat' : ' seats') + ' found</p>' + order.map(function(ti){
+      return '<section class="res"><h2>' + esc(D.t[ti].n) + '</h2><ul>' + by[ti].map(function(r){ return '<li><span class="nm">' + esc(r[0]) + '</span><span class="st">' + esc(r[2]) + '</span></li>'; }).join('') + '</ul></section>'; }).join('');
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    order.forEach(function(ti){ var t = D.t[ti], it = svg.querySelector('.item[data-id="' + t.id + '"]'), mk = svg.querySelector('.mk[data-t="' + ti + '"]');
+      if (it) it.classList.add('on'); if (mk) mk.classList.add('on'); x0 = Math.min(x0, t.x); y0 = Math.min(y0, t.y); x1 = Math.max(x1, t.x); y1 = Math.max(y1, t.y); });
+    hits.forEach(function(h){ x0 = Math.min(x0, h[3]); y0 = Math.min(y0, h[4]); x1 = Math.max(x1, h[3]); y1 = Math.max(y1, h[4]);
+      var g = el('g', {'class': 'seat'}); g.appendChild(el('circle', {'class': 'ring', cx: h[3], cy: h[4], r: .8}));
+      g.appendChild(el('circle', {'class': 'dot', cx: h[3], cy: h[4], r: .8})); g.appendChild(el('text', {'class': 'dott', x: h[3], y: h[4] + .29}, h[5])); hl.appendChild(g); });
+    var pad = 6, w = Math.max(22, x1 - x0 + 2*pad), h = Math.max(22, y1 - y0 + 2*pad), cx = (x0 + x1)/2, cy = (y0 + y1)/2;
+    whole.hidden = false; zoomTo([cx - w/2, cy - h/2, w, h]);
+  }
+  $('f').addEventListener('submit', function(e){ e.preventDefault(); q.blur(); show(q.value); var r = $('out'); if (r.scrollIntoView) r.scrollIntoView({behavior: 'smooth', block: 'start'}); });
+  q.addEventListener('input', function(){ if (!q.value.trim()) show(''); });
+  whole.addEventListener('click', function(){ zoomTo(FULL); whole.hidden = true; });
+}
+function guestFinderHtml(){
+  const R = ROOMS[ROOM], B = R.bounds, name = ($('#layoutName').value.trim() || 'Seating').replace(/\s+v\d+$/i, '');
+  const tName = it => { const l = String(it.p.label || ''); return !l ? T[it.type].name(it.p) : /^\d+$/.test(l) || !T[it.type].table ? itemName(it) : l; };
+  const tabs = [], seats = [];
+  for (const it of [...items].sort(byTableLabel)){ if (!SEATED.has(it.type)) continue; const g = it.p.guests || [];
+    if (!g.some(s => String(s || '').trim())) continue;
+    const ti = tabs.length, a = it.rot*DEG, c = Math.cos(a), s = Math.sin(a), rows = it.type === 'rows';
+    tabs.push({id: it.id, n: tName(it), x: r2(it.x), y: r2(it.y)});
+    chairSpots(it.type, it.p).forEach(([lx, ly], i) => { const nm = String(g[i] || '').trim(); if (!nm) return;
+      const r = rows ? Math.floor(i/it.p.cols) + 1 : 0, k = rows ? i % it.p.cols + 1 : i + 1;
+      seats.push([nm.slice(0, 80), ti, rows ? `Row ${r}, seat ${k}` : `Seat ${k}`, r2(it.x + lx*c - ly*s), r2(it.y + lx*s + ly*c), String(k)]); }); }
+  const marks = tabs.map((t, i) => { const it = items.find(x => x.id === t.id), l = String(it.p.label || '').slice(0, 3) || '•';
+    return `<g class="mk" data-t="${i}"><circle cx="${t.x}" cy="${t.y}" r="1.25" fill="#1c2521" stroke="#fff" stroke-width=".15"/><text x="${t.x}" y="${r2(t.y + .45)}" style="font:700 ${l.length > 2 ? .95 : 1.3}px Arial,sans-serif;fill:#fff;text-anchor:middle">${esc(l)}</text></g>`; }).join('');
+  // the starting view frames the furniture, not the whole floor, so the tables are big enough to read on a phone
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (const it of items){ const sh = worldShape(it), r = sh.kind === 'c' ? sh.r : Math.hypot(sh.hw, sh.hh); bx0 = Math.min(bx0, sh.x - r); by0 = Math.min(by0, sh.y - r); bx1 = Math.max(bx1, sh.x + r); by1 = Math.max(by1, sh.y + r); }
+  if (!isFinite(bx0)){ bx0 = B.x0; by0 = B.y0; bx1 = B.x1; by1 = B.y1; }
+  const fx0 = r2(Math.max(B.x0, bx0 - 5)), fy0 = r2(Math.max(B.y0, by0 - 5)), full = [fx0, fy0, r2(Math.min(B.x1, bx1 + 5) - fx0), r2(Math.min(B.y1, by1 + 5) - fy0)];
+  const plan = `<svg id="plan" viewBox="${full.join(' ')}" role="img" aria-label="Plan of the ${esc(R.name)} with the tables"><style>${exportCss()}.L-grid,.fp{display:none}</style>${staticMarkup()}${[...fixedItems(), ...items].map(it => itemMarkup(it, {exp: true, noNames: true})).join('')}${marks}<g id="hl"></g></svg>`.replace(/var\(--([a-z0-9]+)\)/g, (m, k) => LIGHT[k] || m);
+  const data = JSON.stringify({t: tabs, s: seats}).replace(/</g, '\\u003c');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Find Your Seat</title>
+<style>
+:root{--bg:#eef0ec;--panel:#fff;--ink:#1c2521;--muted:#5d6a64;--line:#d3d9d5;--accent:#2e6a56;--on-accent:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121815;--panel:#1b231f;--ink:#e7ece9;--muted:#9eaaa4;--line:#33403a;--accent:#6bbb9e;--on-accent:#0e1512}}
+:root[data-theme="dark"]{--bg:#121815;--panel:#1b231f;--ink:#e7ece9;--muted:#9eaaa4;--line:#33403a;--accent:#6bbb9e;--on-accent:#0e1512}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+main{max-width:720px;margin:0 auto;padding:22px 16px 32px}
+.eyebrow{margin:0;font-size:12.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+h1{margin:4px 0 4px;font-size:27px;line-height:1.15}
+.sub{margin:0 0 16px;color:var(--muted)}
+label{display:block;font-weight:600;margin-bottom:6px}
+form .row{display:flex;gap:8px}
+input{flex:1;min-width:0;font:inherit;font-size:18px;padding:12px 14px;border:1.5px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink)}
+input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px 18px;background:var(--accent);color:var(--on-accent);cursor:pointer}
+.count{margin:16px 0 0;font-weight:600}
+.none{margin:16px 0 0;padding:12px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line)}
+.res{background:var(--panel);border:1px solid var(--line);border-left:5px solid #d2771f;border-radius:12px;padding:12px 14px;margin-top:10px}
+.res h2{margin:0 0 4px;font-size:21px}
+.res ul{list-style:none;margin:0;padding:0}
+.res li{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--line)}
+.res li:first-child{border-top:0}
+.st{color:var(--muted);white-space:nowrap}
+.map{position:relative;margin-top:16px;background:#fbfbf7;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+#plan{display:block;width:100%;height:min(70vh,680px)}
+#whole{position:absolute;top:8px;right:8px;padding:8px 12px;font-size:14px;background:#fff;color:#1c2521;border:1px solid #c9cfca}
+#plan.dim .item:not(.on){opacity:.3}#plan.dim .mk:not(.on){opacity:.35}
+.ring{fill:none;stroke:#d2771f;stroke-width:.32;transform-box:fill-box;transform-origin:center;animation:pulse 1.6s ease-out infinite}
+@keyframes pulse{from{transform:scale(1);opacity:.95}to{transform:scale(2.6);opacity:0}}
+@media (prefers-reduced-motion:reduce){.ring{animation:none;opacity:0}}
+.dot{fill:#d2771f;stroke:#fff;stroke-width:.2}
+.dott{font:700 .8px Arial,sans-serif;fill:#fff;text-anchor:middle}
+.foot{margin:12px 0 0;font-size:13.5px;color:var(--muted)}
+</style></head><body><main>
+<p class="eyebrow">Theodore Roosevelt Presidential Library</p>
+<h1>${esc(name)}</h1>
+<p class="sub">Find your seat in the ${esc(R.name)}.</p>
+<form id="f" autocomplete="off"><label for="q">Your last name</label><div class="row"><input id="q" type="search" enterkeyhint="search" autocapitalize="words" spellcheck="false" placeholder="e.g. Roosevelt"><button type="submit">Find</button></div></form>
+<div id="out" aria-live="polite"></div>
+<div class="map"><button id="whole" type="button" hidden>Whole room</button>${plan}</div>
+<p class="foot">Your seats show in orange on the plan. Table numbers are in the dark circles.</p>
+</main><script>(${finderScript.toString()})(${data}, ${JSON.stringify(full)});<\/script></body></html>`;
+}
+async function downloadGuestFinder(){
+  if (!downloads) return;
+  if (!allGuests().list.length) return toast('Seat some guests first: the finder looks guests up by name.');
+  try { await downloads.save({filename: ($('#layoutName').value.trim() || 'layout').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '-guest-seat-finder.html', data: guestFinderHtml()});
+    toast('Saved. Ask Claude to publish it as a public page, then point a QR code at the link.'); }
+  catch (e){ if (!e || e.code !== 'declined') toast('That file couldn’t be saved.'); } }
 async function downloadPrintChart(){
   if (!downloads) return;
   if (!allGuests().list.length) return toast('Seat some guests first: the seating chart shows each guest and their tags.');
