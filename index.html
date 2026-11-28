@@ -2098,10 +2098,12 @@ function guestFinderHtml(){
   // the public map: no staff figures, no drawing marks (gridline bubbles, room numbers, dimensions, deck sizes); plan colours follow the library's palette
   const HIDE = /ELECTRICAL|STORAGE|HIDDEN DOOR|RAMMED|OPENING|CURTAIN WALL/;
   const brandCss = `.L-grid,.L-ref,.fp,.axis,.bub,.bubt,.ref,.reft,.lbl.dim{display:none}.floor{fill:#f7f4ef}.wall{stroke:#1e4636}.water{fill:#1e4636;opacity:.07}.room{fill:#7b847e}.tbl{fill:#fff;stroke:#1e4636}.chair{fill:#d8cdb9}.stage{fill:#e9e1d1}`;
-  const plan = `<svg id="plan" viewBox="${full.join(' ')}" role="img" aria-label="Plan of the ${esc(R.name)} with the tables"><style>${exportCss()}${brandCss}</style>${staticMarkup()}${[...fixedItems(), ...items].filter(it => it.type !== 'person').map(it => itemMarkup(it, {exp: true, noNames: true})).join('')}${marks}<g id="hl"></g></svg>`
+  const plan = `<svg id="plan" viewBox="${full.join(' ')}" role="img" aria-label="Plan of the ${esc(ROOM === 'lobby' ? 'Eileen & Steve Scheel Lobby' : R.name)} with the tables"><style>${exportCss()}${brandCss}</style>${staticMarkup()}${[...fixedItems(), ...items].filter(it => it.type !== 'person').map(it => itemMarkup(it, {exp: true, noNames: true})).join('')}${marks}<g id="hl"></g></svg>`
     .replace(/var\(--([a-z0-9]+)\)/g, (m, k) => LIGHT[k] || m)
-    .replace(/(<text class="(?:room|water)[^"]*"[^>]*>)([^<]*)(<\/text>)/g, (m, a, t, b) => HIDE.test(t) ? '' : a + t.replace(/\bW\d{3}[A-Z]?\b\s*·?\s*/g, '').replace(/\s*·\s*FIXED\b/, '').trim() + b);
+    .replace(/(<text class="(?:room|water)[^"]*"[^>]*>)([^<]*)(<\/text>)/g, (m, a, t, b) => HIDE.test(t) ? '' : a + t.replace(/\bW\d{3}[A-Z]?\b\s*·?\s*/g, '').replace(/\s*·\s*FIXED\b/, '').trim() + b)
+    .replace('<text class="water" x="21" y="27">MAIN LOBBY</text>', '<text class="water" x="21" y="25.2"><tspan x="21">EILEEN &amp; STEVE</tspan><tspan x="21" dy="3.6">SCHEEL LOBBY</tspan></text>');
   const data = JSON.stringify({t: tabs, s: seats}).replace(/</g, '\\u003c');
+  const RNAME = ROOM === 'lobby' ? 'Eileen & Steve Scheel Lobby' : R.name;   // the room's public name
   const yr = /\s+(\d{4})$/.exec(name), title = yr ? name.slice(0, yr.index) : name;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Find Your Seat</title>
@@ -2122,7 +2124,7 @@ body{margin:0;background:var(--bg);color:var(--text);font:17px/1.5 Fraunces,Geor
 .hero{background:var(--green);color:#fff;text-align:center;padding:28px 16px 52px}
 .tag{display:inline-block;margin:0;background:var(--rust);color:#fff;font:600 15px/1 Oswald,"Arial Narrow",Arial,sans-serif;letter-spacing:.16em;text-transform:uppercase;padding:9px 14px 8px}
 .hero h1{margin:16px 0 12px;font:italic 500 clamp(46px,13vw,76px)/.95 Fraunces,Georgia,serif;letter-spacing:-.01em;text-wrap:balance}
-.when{margin:0;font:600 12.5px/1.6 Montserrat,Arial,sans-serif;letter-spacing:.22em;text-transform:uppercase;color:#e7e1d6}
+.when span{white-space:nowrap}.when{margin:0;font:600 12.5px/1.6 Montserrat,Arial,sans-serif;letter-spacing:.22em;text-transform:uppercase;color:#e7e1d6}
 main{max-width:760px;margin:0 auto;padding:0 16px 36px}
 .search{position:relative;margin:-28px 0 0;background:var(--panel);border-radius:4px;padding:18px 18px 20px;box-shadow:0 8px 24px rgba(14,31,24,.14)}
 label{display:block;margin:0 0 8px;font:600 12px Montserrat,Arial,sans-serif;letter-spacing:.18em;text-transform:uppercase;color:var(--ink)}
@@ -2160,7 +2162,7 @@ button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 footer{margin-top:30px;padding-top:16px;border-top:1px solid var(--line);text-align:center;font:600 11px Montserrat,Arial,sans-serif;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
 </style></head><body>
 <header class="brand"><div class="in"><img class="tr" src="${TR_WORDMARK}" alt="Theodore Roosevelt Presidential Library"><!--cobrand--></div></header>
-<section class="hero"><p class="tag">Find your seat</p><h1>${esc(title)}</h1><p class="when">${yr ? esc(yr[1]) + ' · ' : ''}${esc(R.name)}</p></section>
+<section class="hero"><p class="tag">Find your seat</p><h1>${esc(title)}</h1><p class="when">${yr ? '<span>' + esc(yr[1]) + '</span> · ' : ''}<span>${esc(RNAME)}</span></p></section>
 <main>
 <form id="f" class="search" autocomplete="off"><label for="q">Your last name</label><div class="row"><input id="q" type="search" enterkeyhint="search" autocapitalize="words" spellcheck="false" placeholder="e.g. Roosevelt"><button type="submit">Find</button></div>${guestFinderHtml.parties ? '<p class="hint">Any last name in your party shows everyone in it.</p>' : ''}</form>
 <div id="out" aria-live="polite"></div>
