@@ -36,3 +36,8 @@ The **Share** button in the header works on both versions:
 Both are snapshots: they don't update when the layout changes later.
 
 The 3D view loads three.js from cdnjs and jsDelivr, so it needs an internet connection.
+## Guest seat finder
+
+`find-your-seat/index.html` is a public page for a QR code at the event: a guest types their last name and sees their table and seat numbers, with their seats highlighted on the room plan. On GitHub Pages it is at `/find-your-seat/`.
+
+It is a snapshot made with the planner's **Guest seat finder page** button (Guests panel), currently for *Midwinter Table 2026*. To update it, save a new one from the planner and replace `find-your-seat/index.html`; the address, and any printed QR code, stays the same. It holds guest names, table names and seat numbers only (no tags or allergies), and because this repository is public, those names are public too.
