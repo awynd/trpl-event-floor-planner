@@ -1690,9 +1690,12 @@ document.addEventListener('keydown', e => {
 let db = null, layouts = [], dbLoaded = false;
 const localLayouts = () => store.get('trpl-lobby-layouts') || {};
 function layoutDoc(){ const t = items.reduce((s, it) => s + (T[it.type].seats ? T[it.type].seats(it.p) : 0), 0); return {room: ROOM, name: $('#layoutName').value.trim() || 'Untitled layout', items: JSON.parse(JSON.stringify(items)), everyday: fixedState, seats: t, updatedAt: Date.now()}; }
-async function saveLayout(asNew){
+async function saveLayout(asNew, auto){
   if (!asNew && isLive()){ clearTimeout(live.timer); await pushLive(); if (live.state === 'saved') toast('Saved. Everyone in this layout sees changes as you make them.'); return; }
-  const d = layoutDoc(); $('#layoutName').value = d.name;
+  clearTimeout(autoT); autoT = null;
+  const d = layoutDoc();
+  if (auto){ const taken = new Set(layouts.map(l => l.name)), base = d.name; for (let k = 1; taken.has(d.name); k++) d.name = `${base} (copy${k > 1 ? ' ' + k : ''})`; }   // never two layouts with one name
+  $('#layoutName').value = d.name;
   try {
     if (db){
       d.tab = TAB; d.rev = 0;
@@ -1702,9 +1705,10 @@ async function saveLayout(asNew){
     } else {
       const all = localLayouts(); if (!layoutId || asNew) layoutId = newId(); all[layoutId] = d; store.set('trpl-lobby-layouts', all); layouts = Object.entries(all).map(([id, v]) => ({id, ...v}));
     }
-    savedAt = new Date(); isSample = false; $('#banner').hidden = true; setDirty(false); saveDraft(); renderList();
-    toast(asNew ? `Saved “${d.name}” as a new layout` : `Saved “${d.name}”`);
+    savedAt = new Date(); isSample = false; autoBlock = false; $('#banner').hidden = true; setDirty(false); saveDraft(); renderList(); sendPresence();
+    toast(auto ? `Saved “${d.name}” to Layouts. From now on it saves itself as you work.` : asNew ? `Saved “${d.name}” as a new layout` : `Saved “${d.name}”`);
   } catch (err){
+    if (auto){ if (err && (err.code === 'invalid_argument' || err.code === 'permission_denied' || err.code === 'not_granted')) live.canWrite = false; else autoT = setTimeout(() => { autoT = null; scheduleAutoCreate(); }, 10000); return; }
     toast(err && err.code === 'quota_exceeded' ? 'Storage is full. Delete an old layout and try again.' : err && err.code === 'invalid_argument' ? 'You have view-only access, so this can’t be saved for the team.' : 'Couldn’t save just now. Try again in a moment.');
   }
 }
@@ -1724,13 +1728,13 @@ async function deleteLayout(id, btn){
   try {
     if (db) await db.doc('layouts/' + id).delete();
     else { const all = localLayouts(); delete all[id]; store.set('trpl-lobby-layouts', all); layouts = Object.entries(all).map(([k, v]) => ({id:k, ...v})); }
-    if (layoutId === id){ layoutId = null; live.base = null; setDirty(true); sendPresence(); renderPeerChips(); drawPeers(); }
+    if (layoutId === id){ layoutId = null; live.base = null; autoBlock = true; setDirty(true); sendPresence(); renderPeerChips(); drawPeers(); }
     renderList(); toast('Layout deleted');
   } catch (e){ toast('Couldn’t delete that layout.'); }
 }
 function renderList(){
   const el = $('#layoutList'); if (!el) return;
-  $('#storeNote').textContent = db ? 'Layouts saved here are shared with everyone who can open this planner. An open layout saves itself as you work, and anyone else in it sees your changes live.' : 'Layouts are saved in this browser only. Open the full planner on claude.ai to share them with your team.';
+  $('#storeNote').textContent = db ? 'Layouts saved here are shared with everyone who can open this planner. An open layout saves itself as you work, and anyone else in it sees your changes live. A new plan is added here by itself a moment after you start on it.' : 'Layouts are saved in this browser only. Open the full planner on claude.ai to share them with your team.';
   if (!db && STANDALONE) $('#storeNote').innerHTML = `Layouts are saved in this browser only. <a href="${FULL_URL}" target="_blank" rel="noopener">Open the full planner on claude.ai</a> to share them with your team and edit together.`;
   if (db && !dbLoaded){ el.innerHTML = `<p class="hint">Loading saved layouts…</p>`; return; }
   const L = [...layouts].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -1747,7 +1751,7 @@ $('#saveBtn').addEventListener('click', () => saveLayout(false));
 $('#saveCopyBtn').addEventListener('click', () => saveLayout(true));
 /* ---- New layout: one button in the header. Anything not yet saved gets a chance to be saved first. ---- */
 function startBlank(){
-  clearTimeout(live.timer); live.timer = null; items = []; layoutId = null; live.base = null; selId = null; linkPick = null; savedAt = null;
+  clearTimeout(live.timer); live.timer = null; items = []; layoutId = null; live.base = null; selId = null; linkPick = null; savedAt = null; autoBlock = false;
   $('#layoutName').value = 'New event layout'; dismissSample(); commit(); setDirty(false); saveDraft();
   renderInspector(); userView = false; fit(); sendPresence(); renderPeerChips(); drawPeers();
   toast('New blank layout. Undo brings back the previous one.');
@@ -1823,7 +1827,21 @@ function applyShared(d){
   lastSnap = snapState(); render(); saveDraft();
 }
 function setSync(s){ live.state = s; setDirty(dirty); }
-function scheduleSave(ms = 500){ if (!isLive() || !live.canWrite) return; clearTimeout(live.timer); live.timer = setTimeout(pushLive, ms); setSync('saving'); }
+function scheduleSave(ms = 500){ if (!isLive()) return scheduleAutoCreate(); if (!live.canWrite) return; clearTimeout(live.timer); live.timer = setTimeout(pushLive, ms); setSync('saving'); }
+/* ---- Autosave for plans that aren't in the team's Layouts yet: a new plan, one opened from a share link or file, or one
+   left unsaved in this browser. A moment after it changes it is saved to Layouts as a new layout, and from then on it is a
+   live layout that saves itself. Not for the untouched example plan, and not straight after this layout was deleted. ---- */
+let autoT = null, autoBlock = false;
+const sampleName = () => Object.values(SAMPLES).some(([, n]) => n === curName());
+function scheduleAutoCreate(ms = 2000){
+  if (!db || !dbLoaded || layoutId || isSample || autoBlock || !live.canWrite || !items.length || sampleName()) return;
+  clearTimeout(autoT); autoT = setTimeout(() => { autoT = null; if (!layoutId && !isSample && !autoBlock && items.length) saveLayout(true, true); }, ms);
+  $('#saveState').classList.remove('live'); $('#saveState').textContent = 'Saving to Layouts…'; }
+// send anything still waiting before the page is hidden or closed, and try again as soon as the connection is back
+function flushSaves(){ if (live.timer && isLive()){ clearTimeout(live.timer); pushLive(); } if (autoT){ clearTimeout(autoT); autoT = null; saveLayout(true, true); } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSaves(); });
+window.addEventListener('pagehide', flushSaves);
+window.addEventListener('online', () => { if (live.state === 'error') scheduleSave(0); else scheduleAutoCreate(0); });
 async function pushLive(){
   live.timer = null; if (!isLive() || !live.canWrite) return;
   if (live.writing){ live.again = true; return; }
@@ -1840,7 +1858,7 @@ async function pushLive(){
     live.base = prev.base; live.baseEveryday = prev.e; live.baseName = prev.n;
     const code = err && err.code;
     if (code === 'permission_denied' || code === 'not_granted' || code === 'invalid_argument'){ live.canWrite = false; setSync('readonly'); toast('You have view-only access, so your changes stay on this screen.'); }
-    else { setSync('error'); if (live.retry++ < 5) scheduleSave(3000); }
+    else { setSync('error'); scheduleSave(Math.min(60000, 3000 * 2 ** Math.min(live.retry++, 5))); }   // keep retrying, backing off to once a minute
   }
   live.writing = false;
   if (live.again){ live.again = false; scheduleSave(0); }
@@ -1850,7 +1868,7 @@ function onLayoutsSnap(snap){
   if (!layoutId) return;
   for (const ch of snap.docChanges()){
     if (ch.doc.id !== layoutId) continue;
-    if (ch.type === 'removed'){ if (!snap.metadata.fromCache){ layoutId = null; live.base = null; setSync(''); setDirty(true); saveDraft(); sendPresence(); toast('Someone deleted this layout. Your copy is still here: press Save to keep it.'); } return; }
+    if (ch.type === 'removed'){ if (!snap.metadata.fromCache){ layoutId = null; live.base = null; autoBlock = true; setSync(''); setDirty(true); saveDraft(); sendPresence(); toast('Someone deleted this layout. Your copy is still here: press Save to keep it.'); } return; }
     const d = ch.doc.data(); if (!d || d.tab === TAB || ch.doc.metadata.hasPendingWrites) return;
     if (drag || (drag3 && drag3.it) || live.writing){ scheduleSave(300); return; }   // folded in once the drag or write finishes
     rebaseHistory(remoteDelta(d.items));
@@ -3537,7 +3555,7 @@ async function suggestLayout(){
     const made = list ? list.map(cleanItem).filter(Boolean) : [];
     if (!made.length){ aiStatus('That answer had no usable furniture in it. Try again, or describe the event a little differently.', 'err'); return; }
     // load as a new, unsaved plan in this room; Undo brings the previous plan back
-    clearTimeout(live.timer); live.base = null; layoutId = null; isSample = false; $('#banner').hidden = true; selId = null; linkPick = null;
+    clearTimeout(live.timer); live.base = null; layoutId = null; isSample = false; autoBlock = false; $('#banner').hidden = true; selId = null; linkPick = null;
     items = [...made, ...pinnedItems()]; $('#layoutName').value = (typeof res.title === 'string' && res.title.trim() ? res.title.trim() : ask).slice(0, 60);
     commit(); renderInspector(); userView = false; fit(); setDirty(true); sendPresence(); renderPeerChips(); drawPeers();
     const bad = issues.filter(i => i.lvl === 'bad').length, tight = issues.length - bad;
@@ -3830,7 +3848,7 @@ function applySeatPlan(){
   let targets;   // table index → item on the plan
   if (P.layout){
     const made = P.layout.items.map(cleanItem); targets = made.map(it => it && SEATED.has(it.type) ? it : null);
-    clearTimeout(live.timer); live.base = null; layoutId = null; isSample = false; $('#banner').hidden = true; selId = null; linkPick = null;
+    clearTimeout(live.timer); live.base = null; layoutId = null; isSample = false; autoBlock = false; $('#banner').hidden = true; selId = null; linkPick = null;
     items = [...made.filter(Boolean), ...pinnedItems()];
   } else {
     targets = P.curIds.map(id => items.find(i => i.id === id) || null);
@@ -3948,10 +3966,10 @@ function loadLayoutData(d, how){
     if (it.link) out.link = links[it.link] || (links[it.link] = 'L' + newId());
     if (it.pin) out.pin = true;
     return out; });
-  clearTimeout(live.timer); live.base = null; layoutId = null; isSample = false; $('#banner').hidden = true; selId = null; linkPick = null;
+  clearTimeout(live.timer); live.base = null; layoutId = null; isSample = false; autoBlock = false; $('#banner').hidden = true; selId = null; linkPick = null;
   items = list; $('#layoutName').value = String(d.name || 'Shared layout').slice(0, 60); setEveryday(a.everyday, true); pruneLinks();
   commit(); renderInspector(); userView = false; fit(); setDirty(true); saveDraft(); sendPresence(); renderPeerChips(); drawPeers();
-  toast(`Opened “${$('#layoutName').value}” from a ${how}. It’s a copy: press Save to keep it${db ? ' in the team’s layouts' : ''}.`);
+  toast(db && live.canWrite ? `Opened “${$('#layoutName').value}” from a ${how}. It’s a copy, and it saves to the team’s Layouts by itself.` : `Opened “${$('#layoutName').value}” from a ${how}. It’s a copy: press Save to keep it${db ? ' in the team’s layouts' : ''}.`);
 }
 // what the room's switches were set to, in words
 function fixedText(room, fx){
@@ -4080,6 +4098,7 @@ if (cl && cl.use){
         if (L){ if (L.tab !== TAB) applyShared(L); setBase(L); live.rev = 0; setSync('saved'); sendPresence(); } }
       else onLayoutsSnap(snap);
       renderList(); setDirty(dirty);
+      if (dbLoaded && !layoutId && dirty) scheduleAutoCreate();   // a plan left unsaved in this browser last time goes to Layouts now
     }, () => { clearTimeout(t); dbLoaded = true; renderList(); });
   }).catch(() => {});
   cl.use('user').then(u => { userNs = u; if (u) u.can('data.write').then(w => { if (w === false){ live.canWrite = false; setSync('readonly'); } }); }).catch(() => {});
